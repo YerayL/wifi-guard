@@ -1,0 +1,7 @@
+/target/
+*.exe
+*.pdb
+*.zip
+/SHA256SUMS.txt
+Thumbs.db
+.DS_Store

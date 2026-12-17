@@ -1,0 +1,104 @@
+#pragma code_page(65001)
+// Resource IDs must match the native notification area icon loader.
+101 ICON "assets/app.ico"
+102 ICON "assets/online.ico"
+103 ICON "assets/retry.ico"
+104 ICON "assets/paused.ico"
+
+1 24 "app.manifest"
+
+1 VERSIONINFO
+FILEVERSION 1,4,0,0
+PRODUCTVERSION 1,4,0,0
+FILEFLAGSMASK 0x3F
+FILEFLAGS 0
+FILEOS 0x40004
+FILETYPE 1
+FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "WiFi Guard\0"
+            VALUE "FileVersion", "1.4.0\0"
+            VALUE "InternalName", "WiFi-Guard\0"
+            VALUE "OriginalFilename", "WiFi-Guard.exe\0"
+            VALUE "ProductName", "WiFi Guard\0"
+            VALUE "ProductVersion", "1.4.0\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
+
+// Native dialog units.  Keep resource compilation independent of the VS shell's INCLUDE.
+#define WS_GROUP 0x00020000L
+#define WS_TABSTOP 0x00010000L
+#define WS_CHILD 0x40000000L
+#define WS_VISIBLE 0x10000000L
+#define WS_BORDER 0x00800000L
+#define WS_CAPTION 0x00C00000L
+#define WS_SYSMENU 0x00080000L
+#define WS_POPUP 0x80000000L
+#define DS_CENTER 0x0800L
+#define DS_SETFONT 0x0040L
+#define DS_MODALFRAME 0x0080L
+#define LVS_REPORT 0x0001L
+#define LVS_SINGLESEL 0x0004L
+#define LVS_NOSORTHEADER 0x8000L
+#define SS_NOPREFIX 0x0080L
+#define SS_ENDELLIPSIS 0x4000L
+
+201 DIALOGEX 0, 0, 306, 274
+STYLE WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_CENTER | DS_SETFONT
+EXSTYLE 0x00040000L
+CAPTION "重连网络  ·  WiFi Guard"
+FONT 9, "Microsoft YaHei UI", 400, 0, 134
+BEGIN
+    LTEXT "无线网卡", 210, 13, 10, 280, 12, SS_NOPREFIX | SS_ENDELLIPSIS
+    AUTORADIOBUTTON "只重连上次的 Wi-Fi，不尝试其他网络", 211, 14, 28, 282, 12, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "优先上次的 Wi-Fi，失败后尝试其他自动连接的网络", 212, 14, 45, 282, 12
+    AUTORADIOBUTTON "仅重连下方勾选的网络（可多选）", 213, 14, 62, 282, 12
+    LTEXT "已保存的网络", 214, 13, 87, 174, 12, WS_GROUP
+    PUSHBUTTON "全选", 215, 201, 83, 43, 17
+    PUSHBUTTON "清空", 216, 249, 83, 44, 17
+    CONTROL "", 217, "SysListView32", WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER, 13, 104, 280, 115
+    LTEXT "", 218, 13, 225, 280, 15, SS_NOPREFIX
+    DEFPUSHBUTTON "保存", 1, 178, 245, 55, 19, WS_GROUP
+    PUSHBUTTON "取消", 2, 238, 245, 55, 19
+END
+
+202 DIALOGEX 0, 0, 268, 140
+STYLE WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_CENTER | DS_SETFONT
+EXSTYLE 0x00040000L
+CAPTION "网络检查  ·  WiFi Guard"
+FONT 9, "Microsoft YaHei UI", 400, 0, 134
+BEGIN
+    CONTROL "", 220, "Static", WS_VISIBLE | WS_CHILD | 0x00000003, 13, 11, 21, 21
+    LTEXT "正在检查 Wi-Fi…", 221, 38, 13, 153, 18, SS_NOPREFIX | SS_ENDELLIPSIS
+    RTEXT "", 222, 189, 15, 66, 13, SS_NOPREFIX
+    CONTROL "", 223, "Edit", WS_CHILD | WS_VISIBLE | 0x00200844, 14, 38, 240, 63
+    PUSHBUTTON "测试功能", 224, 133, 109, 60, 19
+    DEFPUSHBUTTON "关闭", 2, 199, 109, 55, 19
+END
+
+204 DIALOGEX 0, 0, 290, 188
+STYLE WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_CENTER | DS_SETFONT
+CAPTION "测试功能  ·  WiFi Guard"
+FONT 9, "Microsoft YaHei UI", 400, 0, 134
+BEGIN
+    LTEXT "真实测试  ·  Wi-Fi 断开与重连", 240, 14, 10, 255, 13
+    COMBOBOX 241, 14, 26, 261, 84, 0x00210003
+    LTEXT "将断开所选 Wi-Fi 一次，最多观察 45 秒。\n下载、通话或远程连接可能中断，请先保存工作。", 242, 14, 47, 261, 25
+    PUSHBUTTON "断开 Wi-Fi 并测试", 243, 14, 75, 100, 19
+    CONTROL "", 247, "Static", WS_VISIBLE | WS_CHILD | 0x00000010, 14, 104, 261, 1
+    LTEXT "模拟测试  ·  外网中断", 244, 14, 114, 250, 12
+    LTEXT "用模拟网络验证外网修复和重连逻辑，不影响当前连接。", 245, 14, 131, 261, 19
+    PUSHBUTTON "模拟外网中断", 246, 14, 155, 100, 19
+    DEFPUSHBUTTON "取消", 2, 220, 155, 55, 19
+END
+
+#include "banner.rc"
