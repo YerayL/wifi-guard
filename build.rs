@@ -50,6 +50,7 @@ fn main() {
     for file in [
         "app.rc",
         "banner.rc",
+        "history.rc",
         "app.manifest",
         "assets/app.ico",
         "assets/online.ico",

@@ -9,6 +9,7 @@ use crate::{
     wlan::{self, Adapter, Id, Network, Session},
 };
 use std::{io, time::Instant};
+mod journal;
 mod live;
 pub(crate) mod simulation;
 
@@ -114,6 +115,8 @@ struct Tracker {
     rules: Rules,
     revision: Option<u64>,
     attempt: Attempt,
+    target: Option<String>,
+    repair_error: bool,
 }
 
 impl Tracker {
@@ -142,6 +145,8 @@ impl Tracker {
 
     fn check(&mut self, s: &impl Network, a: &Adapter, opt: &Options, now: u64) -> io::Result<u64> {
         self.attempt = Attempt::None;
+        self.target = None;
+        self.repair_error = false;
         self.observed = None;
         let state = if a.state == State::Down && !s.enabled(a.id)? {
             State::Off
@@ -269,6 +274,7 @@ impl Tracker {
                     );
                     return Ok(delay);
                 };
+                self.target = Some(name.to_owned());
                 if opt.dry_run {
                     self.attempt = Attempt::DryRun;
                     log!(opt, "[{}] 只观察，跳过重连。", a.name);
@@ -297,7 +303,9 @@ impl Tracker {
                             self.policy.repaired(now);
                         } else if preferences::if_current(self.revision, || {
                             s.disconnect_if_lost(a, name, opt.via.as_deref(), *index)
-                        })? {
+                        })
+                        .inspect_err(|_| self.repair_error = true)?
+                        {
                             self.attempt = Attempt::Repair;
                             self.policy.repaired(now);
                             self.recent = Some(name.clone());
@@ -410,7 +418,7 @@ fn monitor(s: &Session, initial: &Options) -> io::Result<()> {
         }
     };
     let epoch = Instant::now();
-    let mut trackers: Vec<(Id, Tracker)> = vec![];
+    let mut trackers: Vec<(Id, Tracker, journal::Journal)> = vec![];
     let mut trial: Option<live::Live> = None;
     let mut absent = false;
     loop {
@@ -421,7 +429,16 @@ fn monitor(s: &Session, initial: &Options) -> io::Result<()> {
         let paused = tray::paused();
         if paused {
             live::stop(&mut trial, "守护已暂停，重连测试已停止。");
-            for (_, tracker) in &mut trackers {
+            let notices = wlan::take_notices();
+            for (id, tracker, record) in &mut trackers {
+                record.interrupt("守护已暂停，本次记录不再跟踪。");
+                if let Some(name) = notices
+                    .iter()
+                    .find(|n| n.id == *id)
+                    .and_then(wlan::Notice::recent)
+                {
+                    tracker.recent = Some(name.clone());
+                }
                 tracker.baseline = None;
                 tracker.last_checked = false;
             }
@@ -435,7 +452,7 @@ fn monitor(s: &Session, initial: &Options) -> io::Result<()> {
         if let Some(current) = tray::options() {
             if current != config {
                 config = current;
-                for (_, t) in &mut trackers {
+                for (_, t, _) in &mut trackers {
                     t.baseline = None;
                     t.last_checked = false;
                     t.warned = false;
@@ -444,6 +461,8 @@ fn monitor(s: &Session, initial: &Options) -> io::Result<()> {
             }
         }
         let opt = &config;
+        // 先取得这一轮的通知，再读实时接口状态，避免把断开之前的状态误报为重连成功。
+        let notices = wlan::take_notices();
         let mut adapters = s.adapters().inspect_err(|err| {
             live::stop(&mut trial, "无线服务暂不可用。服务恢复后程序将继续守护。");
             if let Some(ticket) = request {
@@ -505,25 +524,26 @@ fn monitor(s: &Session, initial: &Options) -> io::Result<()> {
         } else {
             10
         };
-        let recent = wlan::take_recent();
-        trackers.retain(|(id, _)| adapters.iter().any(|a| a.id == *id));
+        trackers.retain(|(id, _, _)| adapters.iter().any(|a| a.id == *id));
         let mut status = (Icon::Paused, "等待无线网卡".to_string());
         let mut priority = 0;
         let mut details = Vec::new();
         for a in &adapters {
-            let tracker = match trackers.iter().position(|t| t.0 == a.id) {
-                Some(i) => &mut trackers[i].1,
+            let (_, tracker, record) = match trackers.iter().position(|t| t.0 == a.id) {
+                Some(i) => &mut trackers[i],
                 None => {
-                    trackers.push((a.id, Tracker::default()));
-                    &mut trackers.last_mut().unwrap().1
+                    trackers.push((a.id, Tracker::default(), journal::Journal::default()));
+                    trackers.last_mut().unwrap()
                 }
             };
-            if let Some((_, name)) = recent.iter().find(|(id, _)| *id == a.id) {
+            let event = notices.iter().find(|notice| notice.id == a.id);
+            if let Some(name) = event.and_then(wlan::Notice::recent) {
                 tracker.recent = Some(name.clone());
                 tracker.baseline = None;
                 tracker.last_checked = false;
             }
             if let Err(err) = tracker.sync_rules(a.id, opt) {
+                record.interrupt("无法读取重连设置，本次记录不再跟踪。");
                 if trial.as_ref().is_some_and(|t| t.id == a.id) {
                     live::stop(&mut trial, "无法读取重连设置，请检查允许重连的网络。");
                 }
@@ -543,8 +563,16 @@ fn monitor(s: &Session, initial: &Options) -> io::Result<()> {
                 .as_ref()
                 .filter(|t| t.id == a.id)
                 .map_or(opt, |t| &t.options);
-            let (rank, icon, title) = match tracker.check(s, a, options, epoch.elapsed().as_secs())
-            {
+            let previous = tracker.previous.map(|p| p.0);
+            let checked = tracker.check(s, a, options, epoch.elapsed().as_secs());
+            let test_done = trial
+                .as_mut()
+                .filter(|t| t.id == a.id)
+                .map(|t| t.update(s, a, tracker, event, checked.as_ref().err()));
+            if !opt.dry_run && trial.as_ref().is_none_or(|t| t.id != a.id) {
+                record.observe(a, tracker, previous, event, checked.as_ref().err());
+            }
+            let (rank, icon, title) = match checked {
                 Ok(next) => {
                     delay = delay.min(next);
                     if request.is_some() {
@@ -588,8 +616,8 @@ fn monitor(s: &Session, initial: &Options) -> io::Result<()> {
                     (6, Icon::Retry, "操作失败，稍后重试")
                 }
             };
-            if let Some(test) = trial.as_mut().filter(|t| t.id == a.id) {
-                if test.update(s, a, tracker) {
+            if let Some(done) = test_done {
+                if done {
                     trial = None;
                     control::wake();
                 } else {

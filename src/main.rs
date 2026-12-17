@@ -7,7 +7,13 @@ mod check_ui;
 #[cfg(windows)]
 mod control;
 #[cfg(windows)]
+mod event_reason;
+#[cfg(windows)]
 mod guard;
+#[cfg(windows)]
+mod history;
+#[cfg(windows)]
+mod history_ui;
 #[cfg(any(windows, test))]
 mod policy;
 #[cfg(windows)]
@@ -30,7 +36,7 @@ use std::env;
 use std::{io, process::ExitCode};
 
 #[cfg(windows)]
-const HELP: &str = r#"WiFi Guard 1.4  ·  Windows 10 2004+ / 11
+const HELP: &str = r#"WiFi Guard 1.5  ·  Windows 10 2004+ / 11
 
   wifi-guard.exe                    直接在托盘运行，再次打开显示托盘菜单
   wifi-guard.exe start [选项]       后台启动，本次登录有效

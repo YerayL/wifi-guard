@@ -1,5 +1,5 @@
 //! 原生 Windows 通知区域。消息线程只在收到消息时运行，菜单打开时网络线程仍在守护。
-use crate::{Options, banner, check_ui, control, settings, startup, wlan};
+use crate::{Options, banner, check_ui, control, history_ui, settings, startup, wlan};
 use std::{
     cell::Cell,
     io,
@@ -215,6 +215,7 @@ const EXIT: usize = 3;
 const INTERNET: usize = 5;
 const NETWORKS: usize = 6;
 const STARTUP: usize = 7;
+const HISTORY: usize = 8;
 
 fn edit_networks(hwnd: HWND, opt: &Options) -> io::Result<()> {
     let mut adapters = wlan::Session::open()?.adapters()?;
@@ -281,6 +282,7 @@ fn popup(hwnd: HWND, ui: &Shared) {
         },
     );
     menu.append(MF_STRING, CHECK, "立即检查");
+    menu.append(MF_STRING, HISTORY, "重连记录…");
     menu.separator();
     if opt.profile.is_some() || opt.last_only {
         menu.append(MF_GRAYED, 0, "重连网络（启动参数已指定）");
@@ -323,6 +325,11 @@ fn popup(hwnd: HWND, ui: &Shared) {
         CHECK => {
             if let Err(e) = check_ui::open(hwnd) {
                 error(&format!("无法打开网络检查窗口。\n{e}"));
+            }
+        }
+        HISTORY => {
+            if let Err(e) = history_ui::open(hwnd) {
+                error(&format!("无法打开重连记录。\n{e}"));
             }
         }
         STARTUP => match startup_status.and_then(|was| startup::set(!was).map(|_| !was)) {
@@ -419,7 +426,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         UPDATE | WM_DPICHANGED | WM_DISPLAYCHANGE => refresh(hwnd),
         WM_TIMER if wp == RETRY_TIMER => refresh(hwnd),
         CALLBACK | SHOW_MENU => {
-            if msg == SHOW_MENU && wp == 1 && check_ui::activate() {
+            if msg == SHOW_MENU && wp == 1 && (check_ui::activate() || history_ui::activate()) {
                 return 0;
             }
             if msg == SHOW_MENU && wp == 1 {
@@ -532,7 +539,7 @@ impl Tray {
             let mut m = MSG::default();
             unsafe {
                 while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
-                    if check_ui::dispatch(&m) {
+                    if check_ui::dispatch(&m) || history_ui::dispatch(&m) {
                         continue;
                     }
                     TranslateMessage(&m);

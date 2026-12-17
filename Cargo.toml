@@ -1,6 +1,6 @@
 [package]
 name = "wifi-guard"
-version = "1.4.0"
+version = "1.5.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Event-driven Wi-Fi watchdog for Windows"
@@ -19,6 +19,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_System_Console",
+    "Win32_System_EventLog",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",

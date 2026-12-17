@@ -390,8 +390,39 @@ impl Network for Session {
     }
 }
 
-// 仅保留每张网卡最近一次通知里的配置名，不保存 SSID、BSSID 或密钥。
-static RECENT: Mutex<Vec<(Id, String)>> = Mutex::new(Vec::new());
+// 合并同一张无线网卡短时间内的多次回调。保存配置名及原因码，不保留 SSID、BSSID 和密钥。
+#[derive(Default)]
+pub struct Notice {
+    pub id: Id,
+    pub connected: Option<String>,
+    pub dropped: Option<(Option<String>, u32)>,
+    pub failed: Option<(Option<String>, u32)>,
+}
+
+impl Notice {
+    pub fn recent(&self) -> Option<&String> {
+        self.connected
+            .as_ref()
+            .or_else(|| self.dropped.as_ref()?.0.as_ref())
+    }
+}
+static NOTICES: Mutex<Vec<Notice>> = Mutex::new(Vec::new());
+
+pub fn reason(code: u32) -> Option<String> {
+    if matches!(code, WLAN_REASON_CODE_SUCCESS | WLAN_REASON_CODE_UNKNOWN) {
+        return None;
+    }
+    let mut text = [0u16; 512];
+    // SAFETY: WLAN 按 UTF-16 字符数接收缓冲区长度。转换只在守护线程进行。
+    if unsafe { WlanReasonCodeToString(code, text.len() as u32, text.as_mut_ptr(), null()) } == 0 {
+        let line = read_name(&text);
+        let line = line.trim();
+        if !line.is_empty() {
+            return Some(format!("{line}（0x{code:08X}）"));
+        }
+    }
+    Some(format!("Windows 原因码 0x{code:08X}"))
+}
 
 // 只在用户确认的测试期间监听一次断开，不能用普通连接完成事件替代。
 static WATCH: Mutex<Option<(Id, bool)>> = Mutex::new(None);
@@ -411,8 +442,8 @@ impl Drop for DisconnectWatch {
     }
 }
 
-pub fn take_recent() -> Vec<(Id, String)> {
-    std::mem::take(&mut *RECENT.lock().unwrap_or_else(|e| e.into_inner()))
+pub fn take_notices() -> Vec<Notice> {
+    std::mem::take(&mut *NOTICES.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 unsafe extern "system" fn notify(raw: *mut L2_NOTIFICATION_DATA, _: *mut c_void) {
@@ -424,7 +455,9 @@ unsafe extern "system" fn notify(raw: *mut L2_NOTIFICATION_DATA, _: *mut c_void)
         return;
     }
     match n.NotificationCode as i32 {
-        wlan_notification_acm_disconnected | wlan_notification_acm_connection_complete => {
+        event @ (wlan_notification_acm_disconnected
+        | wlan_notification_acm_connection_complete
+        | wlan_notification_acm_connection_attempt_fail) => {
             if n.NotificationCode as i32 == wlan_notification_acm_disconnected {
                 let mut watch = WATCH.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some((id, seen)) = watch.as_mut() {
@@ -435,23 +468,43 @@ unsafe extern "system" fn notify(raw: *mut L2_NOTIFICATION_DATA, _: *mut c_void)
             }
             // Windows 可省略变长 XML 尾部。仅访问长度已检查的固定字段。
             type Data = WLAN_CONNECTION_NOTIFICATION_DATA;
-            if !n.pData.is_null() && n.dwDataSize as usize >= offset_of!(Data, dwFlags) {
+            let data = if !n.pData.is_null() && n.dwDataSize as usize >= offset_of!(Data, dwFlags) {
                 let p = n.pData.cast::<Data>();
-                let success = n.NotificationCode as i32 == wlan_notification_acm_disconnected
-                    || unsafe { ptr::addr_of!((*p).wlanReasonCode).read_unaligned() }
-                        == WLAN_REASON_CODE_SUCCESS;
-                if success {
-                    let raw_name = unsafe { ptr::addr_of!((*p).strProfileName).read_unaligned() };
-                    let name = read_name(&raw_name);
-                    if !name.is_empty() {
-                        let id = Id(n.InterfaceGuid);
-                        let mut names = RECENT.lock().unwrap_or_else(|e| e.into_inner());
-                        if let Some(old) = names.iter_mut().find(|p| p.0 == id) {
-                            old.1 = name;
-                        } else if names.len() < 32 {
-                            names.push((id, name));
-                        }
+                let raw_name = unsafe { ptr::addr_of!((*p).strProfileName).read_unaligned() };
+                let name = read_name(&raw_name);
+                let code = unsafe { ptr::addr_of!((*p).wlanReasonCode).read_unaligned() };
+                Some(((!name.is_empty()).then_some(name), code))
+            } else {
+                None
+            };
+            let id = Id(n.InterfaceGuid);
+            let mut notices = NOTICES.lock().unwrap_or_else(|e| e.into_inner());
+            let slot = match notices.iter().position(|item| item.id == id) {
+                Some(i) => Some(i),
+                None if notices.len() < 32 => {
+                    notices.push(Notice {
+                        id,
+                        ..Notice::default()
+                    });
+                    Some(notices.len() - 1)
+                }
+                _ => None,
+            };
+            if let Some(i) = slot {
+                let item = &mut notices[i];
+                match event {
+                    wlan_notification_acm_disconnected => {
+                        item.dropped = Some(data.unwrap_or((None, 0)));
+                        item.connected = None;
                     }
+                    wlan_notification_acm_connection_complete
+                        if data
+                            .as_ref()
+                            .is_some_and(|d| d.1 == WLAN_REASON_CODE_SUCCESS) =>
+                    {
+                        item.connected = data.and_then(|d| d.0);
+                    }
+                    _ => item.failed = Some(data.unwrap_or((None, 0))),
                 }
             }
         }
@@ -491,17 +544,29 @@ mod tests {
         // SAFETY: 本测试在栈上模拟 WLAN 回调，所有缓冲区存活至调用结束。
         unsafe {
             notify(&mut n, null_mut());
-            assert!(take_recent().is_empty());
+            let failed = take_notices();
+            assert!(failed[0].recent().is_none());
+            assert_eq!(failed[0].failed, Some((Some("中文网络".into()), 1)));
             n.NotificationCode = wlan_notification_acm_disconnected as u32;
             n.dwDataSize = 2;
             notify(&mut n, null_mut());
-            assert!(take_recent().is_empty());
+            let short = take_notices();
+            assert_eq!(short[0].dropped, Some((None, 0)));
+            assert!(short[0].recent().is_none());
             n.dwDataSize = size_of::<Data>() as u32;
             notify(&mut n, null_mut());
             notify(&mut n, null_mut());
-            let recent = take_recent();
+            let recent = take_notices();
             assert_eq!(recent.len(), 1);
-            assert_eq!(recent[0].1, "中文网络");
+            assert_eq!(recent[0].recent().unwrap(), "中文网络");
+            assert_eq!(recent[0].dropped.as_ref().unwrap().1, 1);
+            n.NotificationCode = wlan_notification_acm_connection_attempt_fail as u32;
+            notify(&mut n, null_mut());
+            let fail = take_notices();
+            assert!(fail[0].recent().is_none());
+            assert!(fail[0].failed.is_some());
+            assert!(reason(WLAN_REASON_CODE_SUCCESS).is_none());
+            assert!(reason(WLAN_REASON_CODE_UNKNOWN).is_none());
         }
     }
 }

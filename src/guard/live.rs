@@ -1,5 +1,6 @@
 //! 确认后的实测只主动断开一次，重连由平时的 Tracker 和重试计时器完成。
 use super::*;
+use crate::history;
 use crate::trial::{Outcome, Trial};
 use wlan::DisconnectWatch;
 
@@ -13,6 +14,9 @@ pub(super) struct Live {
     revision: u64,
     submitted: bool,
     dropped: bool,
+    log_id: Option<u64>,
+    attempts: u32,
+    last_error: Option<String>,
 }
 
 fn permitted(s: &impl Network, a: &Adapter, opt: &Options, t: &Tracker) -> io::Result<String> {
@@ -81,6 +85,12 @@ impl Live {
             internet: false,
             ..opt.clone()
         };
+        let log_id = history::add(
+            name.clone(),
+            "手动重连测试".into(),
+            "测试中".into(),
+            format!("{}  ·  已请求断开一次，等待 Windows 确认。", a.name),
+        );
         Ok(Self {
             ticket,
             id,
@@ -91,6 +101,9 @@ impl Live {
             revision,
             submitted: false,
             dropped: false,
+            log_id: Some(log_id),
+            attempts: 0,
+            last_error: None,
         })
     }
     pub fn valid(&self, adapters: &[Adapter]) -> bool {
@@ -98,7 +111,14 @@ impl Live {
             && adapters.iter().any(|a| a.id == self.id)
             && check_ui::active(self.ticket)
     }
-    pub fn update(&mut self, s: &impl Network, a: &Adapter, t: &Tracker) -> bool {
+    pub fn update(
+        &mut self,
+        s: &impl Network,
+        a: &Adapter,
+        t: &Tracker,
+        notice: Option<&wlan::Notice>,
+        error: Option<&io::Error>,
+    ) -> bool {
         let current = if a.state == State::Up {
             s.current(a.id).ok()
         } else {
@@ -106,6 +126,16 @@ impl Live {
         };
         let now = Instant::now();
         self.submitted |= t.attempt == Attempt::Connect;
+        if t.attempt == Attempt::Connect || (error.is_some() && t.target.is_some()) {
+            self.attempts += 1;
+        }
+        if let Some((_, code)) = notice.and_then(|n| n.failed.as_ref()) {
+            self.last_error =
+                Some(wlan::reason(*code).unwrap_or_else(|| "Windows 未提供具体原因。".into()));
+        }
+        if let Some(err) = error {
+            self.last_error = Some(err.to_string());
+        }
         self.dropped |= self.watch.seen() || a.state == State::Down;
         let state = self.trial.observe(
             a.state,
@@ -179,6 +209,18 @@ impl Live {
         } else {
             action
         };
+        let mut detail = format!(
+            "{}  ·  尝试 {} 次  ·  用时 {:.1} 秒\r\n{status}{action}",
+            a.name,
+            self.attempts,
+            now.duration_since(self.started).as_secs_f64()
+        );
+        if let Some(fail) = &self.last_error {
+            detail.push_str(&format!("\r\n最近失败说明  ·  {fail}"));
+        }
+        if let Some(log_id) = self.log_id.take() {
+            history::update(log_id, title.into(), detail);
+        }
         check_ui::finish(
             self.ticket,
             Report {
@@ -193,8 +235,22 @@ impl Live {
         true
     }
 }
+impl Drop for Live {
+    fn drop(&mut self) {
+        if let Some(id) = self.log_id.take() {
+            history::update(
+                id,
+                "测试中止".into(),
+                "测试结束前停止了观察，未确认最终结果。".into(),
+            );
+        }
+    }
+}
 pub fn stop(live: &mut Option<Live>, message: &str) {
-    if let Some(test) = live.take() {
+    if let Some(mut test) = live.take() {
+        if let Some(id) = test.log_id.take() {
+            history::update(id, "测试中止".into(), message.into());
+        }
         check_ui::finish(
             test.ticket,
             Report {
